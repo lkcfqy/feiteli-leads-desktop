@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 128" role="img" aria-labelledby="title description">
+  <title id="title">FEITELI</title>
+  <desc id="description">FEITELI logo</desc>
+  <defs>
+    <mask id="light-f-cut">
+      <rect width="128" height="128" fill="#fff"/>
+      <path d="M44 32h60L94 49H62l-5 13h25L72 79H51l-11 29H19l27-59H34Z" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#light-f-cut)">
+    <ellipse cx="64" cy="64" rx="56" ry="50" fill="#fff"/>
+    <path fill="#f47a21" d="M117 34c11 23 2 51-23 70-21 16-51 18-71 7 20 2 38-4 53-14 24-16 36-37 28-54Z"/>
+  </g>
+  <g fill="#fff" transform="translate(150 0) skewX(-12)">
+    <path d="M0 35h60v13H17v12h33v13H17v24H0Z"/>
+    <path d="M75 35h62v13H92v12h36v13H92v11h45v13H75Z"/>
+    <path d="M151 35h18v62h-18Z"/>
+    <path d="M184 35h68v14h-25v48h-18V49h-25Z"/>
+    <path d="M267 35h62v13h-45v12h36v13h-36v11h45v13h-62Z"/>
+    <path d="M344 35h18v48h44v14h-62Z"/>
+    <path d="M421 35h18v62h-18Z"/>
+  </g>
+</svg>
