@@ -6,11 +6,14 @@ import type {
   DiscoveryRunResult,
   DiscoverySegment,
   DraftKind,
+  FreeSearchEngine,
+  ManualDiscoveryRequest,
   Lead,
   LeadInput,
   LeadStatus,
   Suppression,
 } from "../shared/types";
+import { createHash } from "node:crypto";
 import type { DesktopApiRequest } from "../shared/desktop";
 import {
   addSuppression,
@@ -47,10 +50,12 @@ import {
 } from "./db";
 import {
   buildDiscoveryQuery,
+  buildFreeSearchPlan,
   DISCOVERY_MARKETS,
   DISCOVERY_PRODUCT_FOCUSES,
   DISCOVERY_SEGMENTS,
   DiscoveryError,
+  parseManualDiscoveryCandidates,
   searchDiscoveryCandidates,
 } from "./discovery";
 import { buildDraft } from "./drafts";
@@ -80,6 +85,7 @@ const VALID_DISCOVERY_SEGMENTS = new Set<DiscoverySegment>(
 const VALID_PRODUCT_FOCUSES = new Set<DiscoveryProductFocus>(
   DISCOVERY_PRODUCT_FOCUSES.map((item) => item.value),
 );
+const VALID_FREE_SEARCH_ENGINES = new Set<FreeSearchEngine>(["google", "bing", "duckduckgo"]);
 
 export interface SecretProvider {
   hasBraveApiKey(): Promise<boolean>;
@@ -209,7 +215,8 @@ export class DesktopRouter {
     if (method === "GET" && path === "/api/discovery/config") {
       return {
         configured: await this.secrets.hasBraveApiKey(),
-        provider: "Brave Search API",
+        freeModeAvailable: true,
+        provider: "免费浏览器搜索 + Brave Search API（可选）",
         dailyLimit: await this.settings.dailyLimit(),
         markets: DISCOVERY_MARKETS,
         segments: DISCOVERY_SEGMENTS,
@@ -221,6 +228,19 @@ export class DesktopRouter {
           "按公司域名去重，并执行退订名单拦截",
         ],
       };
+    }
+
+    if (method === "POST" && path === "/api/discovery/free-plan") {
+      const selection = validatedDiscoverySelection(body);
+      const engine = optionalString(body.engine, 20) as FreeSearchEngine;
+      if (!VALID_FREE_SEARCH_ENGINES.has(engine)) {
+        throw new RouterError(400, "VALIDATION", "免费搜索引擎无效。");
+      }
+      return buildFreeSearchPlan({ ...selection, engine });
+    }
+
+    if (method === "POST" && path === "/api/discovery/manual-import") {
+      return this.runManualDiscovery(body as unknown as ManualDiscoveryRequest);
     }
 
     if (method === "GET" && path === "/api/discovery/runs") {
@@ -520,6 +540,124 @@ export class DesktopRouter {
     }
   }
 
+  private async runManualDiscovery(input: ManualDiscoveryRequest): Promise<DiscoveryRunResult> {
+    const selection = validatedDiscoverySelection(input as unknown as Record<string, unknown>);
+    const rawWebsites = requiredString(input.websites, "官网列表", 30_000);
+    const parsed = parseManualDiscoveryCandidates(rawWebsites, selection.market);
+    if (!parsed.candidates.length) {
+      throw new RouterError(
+        400,
+        "NO_COMPANY_WEBSITES",
+        "没有识别到有效企业官网。请每行粘贴一个官网地址，例如 https://company.com。",
+      );
+    }
+
+    const maxPerRun = await this.settings.dailyLimit();
+    const requestedLimit = Number(input.limit ?? maxPerRun);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(Math.max(Math.trunc(requestedLimit), 1), maxPerRun)
+      : maxPerRun;
+    const candidates = parsed.candidates.slice(0, limit);
+    const overflowCount = Math.max(parsed.candidates.length - candidates.length, 0);
+    const date = shanghaiDate();
+    const plan = buildFreeSearchPlan({ ...selection, engine: "google" });
+    const query = plan.queries.map((item) => item.query).join("\n");
+    const runKey = manualDiscoveryRunKey(
+      date,
+      selection.market,
+      selection.segment,
+      selection.productFocus,
+      candidates.map((candidate) => candidate.domain),
+    );
+    const db = this.getDb();
+    const created = await createDiscoveryRun(db, {
+      runKey,
+      runDate: date,
+      market: selection.market,
+      segment: selection.segment,
+      productFocus: selection.productFocus,
+      provider: "free-browser",
+      query,
+    });
+
+    if (!created.created && ["complete", "running"].includes(created.run.status)) {
+      return {
+        run: created.run,
+        leads: await listLeadsForDiscoveryRun(db, created.run.id),
+        reused: true,
+      };
+    }
+    if (!created.created && created.run.status === "failed") {
+      await restartDiscoveryRun(db, created.run.id, query);
+    }
+
+    const runId = created.run.id;
+    try {
+      let imported = 0;
+      let skipped = parsed.rejectedCount + overflowCount;
+      const newLeads: Lead[] = [];
+      for (const candidate of candidates) {
+        if (await getLeadByDomain(db, candidate.domain)) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          const lead = await createLead(db, {
+            companyName: candidate.companyName,
+            website: candidate.website,
+            country: candidate.country,
+            market: candidate.country,
+            notes: "来源：免费浏览器搜索后人工确认的企业官网",
+            source: "free-browser",
+          });
+          await attachLeadToDiscoveryRun(db, lead.id, runId);
+          if (lead.status === "suppressed") {
+            skipped += 1;
+            continue;
+          }
+          newLeads.push({ ...lead, discoveryRunId: runId });
+          imported += 1;
+        } catch (error) {
+          if (isDuplicateError(error)) {
+            skipped += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      let researched = 0;
+      let contacts = 0;
+      let failed = 0;
+      for (let offset = 0; offset < newLeads.length; offset += 3) {
+        const batch = newLeads.slice(offset, offset + 3);
+        const results = await Promise.all(batch.map((lead) => this.researchDiscoveredLead(lead)));
+        for (const result of results) {
+          if (result.researched) researched += 1;
+          if (result.hasContact) contacts += 1;
+          if (result.failed) failed += 1;
+        }
+      }
+
+      const completed = await completeDiscoveryRun(db, runId, {
+        searched: parsed.candidates.length,
+        imported,
+        researched,
+        contacts,
+        skipped,
+        failed,
+      });
+      return {
+        run: completed,
+        leads: await listLeadsForDiscoveryRun(db, runId),
+        reused: false,
+      };
+    } catch (error) {
+      await failDiscoveryRun(db, runId, error instanceof Error ? error.message : "官网导入失败。");
+      throw error;
+    }
+  }
+
   private async researchDiscoveredLead(
     lead: Lead,
   ): Promise<{ researched: boolean; hasContact: boolean; failed: boolean }> {
@@ -630,6 +768,23 @@ function leadInputFromBody(body: Record<string, unknown>): LeadInput {
   };
 }
 
+function validatedDiscoverySelection(body: Record<string, unknown>): {
+  market: string;
+  segment: DiscoverySegment;
+  productFocus: DiscoveryProductFocus;
+} {
+  const market = requiredString(body.market, "目标市场", 80);
+  const segment = optionalString(body.segment, 80) as DiscoverySegment;
+  const productFocus = optionalString(body.productFocus, 80) as DiscoveryProductFocus;
+  if (!VALID_DISCOVERY_SEGMENTS.has(segment)) {
+    throw new RouterError(400, "VALIDATION", "客户类型无效。");
+  }
+  if (!VALID_PRODUCT_FOCUSES.has(productFocus)) {
+    throw new RouterError(400, "VALIDATION", "产品方向无效。");
+  }
+  return { market, segment, productFocus };
+}
+
 function shanghaiDate(): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Shanghai",
@@ -650,6 +805,18 @@ function discoveryRunKey(
 ): string {
   const marketKey = market.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   return `${date}:${marketKey}:${segment}:${productFocus}`;
+}
+
+function manualDiscoveryRunKey(
+  date: string,
+  market: string,
+  segment: DiscoverySegment,
+  productFocus: DiscoveryProductFocus,
+  domains: string[],
+): string {
+  const marketKey = market.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const digest = createHash("sha256").update([...domains].sort().join("\n")).digest("hex").slice(0, 16);
+  return `${date}:free-browser:${marketKey}:${segment}:${productFocus}:${digest}`;
 }
 
 function isDuplicateError(error: unknown): boolean {

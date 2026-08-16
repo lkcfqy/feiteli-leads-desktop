@@ -225,10 +225,38 @@ input:focus, select:focus, textarea:focus { border-color: var(--navy-2); box-sha
 .discovery-error { margin-bottom: 16px; }
 .discovery-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(360px, .95fr); gap: 20px; margin-bottom: 20px; }
 .discovery-console, .discovery-result, .discovery-history { padding: 28px; }
+.discovery-mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; padding: 5px; border: 1px solid #dfe6eb; background: #f4f6f8; }
+.discovery-mode-switch button { min-height: 54px; padding: 9px 12px; border: 1px solid transparent; color: #758496; background: transparent; text-align: left; }
+.discovery-mode-switch button strong, .discovery-mode-switch button small { display: block; }
+.discovery-mode-switch button strong { font-size: 10px; }
+.discovery-mode-switch button small { margin-top: 4px; font-size: 8px; }
+.discovery-mode-switch button.active { border-color: #cfd9e1; color: var(--navy); background: white; box-shadow: 0 5px 15px rgba(16,34,59,.06); }
+.discovery-mode-switch button.active strong { color: #0d7354; }
 .discovery-controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .discovery-controls label { font-size: 10px; }
 .discovery-controls select { margin-top: 7px; font-size: 10px; }
 .discovery-run-button { width: 100%; min-height: 54px; margin-top: 18px; font-size: 12px; }
+.free-search-workflow { margin-top: 20px; padding-top: 19px; border-top: 1px solid #e5eaee; }
+.free-search-head { display: flex; align-items: flex-start; gap: 11px; }
+.free-search-head.second { margin-top: 21px; padding-top: 20px; border-top: 1px solid #e7ecef; }
+.free-search-head > span { flex: 0 0 auto; padding: 5px 7px; color: white; background: var(--navy); font-size: 8px; font-weight: 850; }
+.free-search-head strong { color: var(--navy); font-size: 11px; }
+.free-search-head p { margin: 4px 0 0; color: #82909f; font-size: 9px; line-height: 1.55; }
+.free-engine-row { display: grid; grid-template-columns: minmax(140px, .65fr) minmax(220px, 1.35fr); align-items: end; gap: 10px; margin-top: 13px; }
+.free-engine-row label { color: #43556a; font-size: 9px; font-weight: 800; }
+.free-engine-row select { margin-top: 6px; font-size: 10px; }
+.free-engine-row .button { min-height: 42px; }
+.free-query-list { margin-top: 13px; border-top: 1px solid #e6ebef; }
+.free-query-list > div { min-height: 58px; display: grid; grid-template-columns: minmax(0, 1fr) 32px 32px; align-items: center; gap: 6px; border-bottom: 1px solid #edf1f3; }
+.free-query-list span, .free-query-list b, .free-query-list code { display: block; min-width: 0; }
+.free-query-list b { margin-bottom: 5px; color: #637487; font-size: 8px; }
+.free-query-list code { overflow: hidden; color: #33485f; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.free-query-list button { width: 30px; height: 30px; display: grid; place-items: center; border: 0; color: #607286; background: #eef2f5; }
+.website-paste { display: block; margin-top: 13px; color: #43556a; font-size: 9px; font-weight: 800; }
+.website-paste textarea { margin-top: 7px; font-family: "Cascadia Code", Consolas, monospace; font-size: 9px; }
+.website-import-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
+.website-import-footer > span { color: #8593a1; font-size: 8px; }
+.website-import-footer .button { min-height: 42px; padding: 0 15px; }
 .setup-callout { display: flex; gap: 12px; margin-top: 16px; padding: 15px; color: #75521b; background: #fff6e2; }
 .setup-callout svg { flex: 0 0 auto; }
 .setup-callout strong { color: #6b4710; font-size: 11px; }
@@ -415,6 +443,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--navy-2); box-sha
   .lead-table th:nth-child(2), .lead-table td:nth-child(2), .lead-table th:nth-child(3), .lead-table td:nth-child(3), .lead-table th:nth-child(6), .lead-table td:nth-child(6) { display: none; }
   .lead-table td, .lead-table th { padding-left: 12px; padding-right: 12px; }
   .form-grid, .contact-grid, .query-controls, .discovery-controls, .settings-fields, .settings-inline { grid-template-columns: 1fr; }
+  .discovery-mode-switch, .free-engine-row { grid-template-columns: 1fr; }
+  .website-import-footer { align-items: stretch; flex-direction: column; }
+  .website-import-footer .button { width: 100%; }
   .settings-fields .span-2 { grid-column: auto; }
   .text-danger { justify-self: start; margin: 0; }
   .span-2 { grid-column: auto; }

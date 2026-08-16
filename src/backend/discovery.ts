@@ -1,6 +1,8 @@
 import type {
   DiscoveryProductFocus,
   DiscoverySegment,
+  FreeSearchEngine,
+  FreeSearchPlan,
 } from "../shared/types";
 import { normalizeWebsite } from "./research";
 
@@ -11,8 +13,10 @@ const SEARCH_TIMEOUT_MS = 12_000;
 const BLOCKED_HOSTS = [
   "alibaba.com",
   "amazon.com",
+  "bing.com",
   "crunchbase.com",
   "dnb.com",
+  "duckduckgo.com",
   "ebay.com",
   "facebook.com",
   "globalsources.com",
@@ -50,6 +54,60 @@ const PRODUCT_QUERY: Record<DiscoveryProductFocus, string> = {
     '("private label dumbbells" OR "custom logo weights" OR "own brand fitness equipment")',
   "full-range":
     '("commercial dumbbells" OR "weight plates" OR barbells OR kettlebells)',
+};
+
+const FREE_SEGMENT_TERMS: Record<DiscoverySegment, readonly [string, string, string]> = {
+  "importer-distributor": [
+    '"fitness equipment distributor"',
+    '"gym equipment importer"',
+    '"fitness equipment wholesaler"',
+  ],
+  "private-label-brand": [
+    '"fitness equipment brand"',
+    '"own brand gym equipment"',
+    '"private label fitness brand"',
+  ],
+  "commercial-project-supplier": [
+    '"commercial gym project supplier"',
+    '"gym design and installation"',
+    '"fitness facility supplier"',
+  ],
+  "multi-site-gym": [
+    '"gym group"',
+    '"fitness club chain"',
+    '"multi-site gym"',
+  ],
+};
+
+const FREE_PRODUCT_TERMS: Record<DiscoveryProductFocus, readonly [string, string, string]> = {
+  "dumbbells-plates": [
+    '"commercial dumbbells" "weight plates"',
+    '"rubber dumbbells" "bumper plates"',
+    '"free weights" "Olympic plates"',
+  ],
+  "free-weight-package": [
+    '"commercial free weights"',
+    '"Olympic bars" "adjustable benches"',
+    '"free weight zone" gym',
+  ],
+  "oem-branding": [
+    '"private label dumbbells"',
+    '"custom logo weights"',
+    '"own brand fitness equipment"',
+  ],
+  "full-range": [
+    'dumbbells "weight plates" barbells',
+    'kettlebells benches "Olympic bars"',
+    '"commercial gym equipment" "free weights"',
+  ],
+};
+
+const FREE_QUERY_LABELS = ["渠道客户", "产品采购信号", "补充目标公司"] as const;
+
+const SEARCH_ENGINE_URLS: Record<FreeSearchEngine, string> = {
+  google: "https://www.google.com/search",
+  bing: "https://www.bing.com/search",
+  duckduckgo: "https://duckduckgo.com/",
 };
 
 const MARKET_COUNTRY_CODES: Record<string, string> = {
@@ -100,6 +158,11 @@ export interface DiscoveryCandidate {
   sourceUrl: string;
 }
 
+export interface ManualCandidateParseResult {
+  candidates: DiscoveryCandidate[];
+  rejectedCount: number;
+}
+
 interface BraveSearchResult {
   title?: unknown;
   url?: unknown;
@@ -136,8 +199,110 @@ export function buildDiscoveryQuery(
   ].join(" ");
 }
 
+export function buildFreeSearchPlan(input: {
+  market: string;
+  segment: DiscoverySegment;
+  productFocus: DiscoveryProductFocus;
+  engine: FreeSearchEngine;
+}): FreeSearchPlan {
+  const market = input.market.trim().replace(/["\\]/g, "");
+  if (!market) throw new DiscoveryError("INVALID_MARKET", "请选择目标市场。");
+  if (!Object.hasOwn(SEARCH_ENGINE_URLS, input.engine)) {
+    throw new DiscoveryError("INVALID_SEARCH_ENGINE", "免费搜索引擎无效。");
+  }
+
+  const queries = FREE_QUERY_LABELS.map((label, index) => {
+    const query = [
+      FREE_SEGMENT_TERMS[input.segment][index],
+      FREE_PRODUCT_TERMS[input.productFocus][index],
+      `"${market}"`,
+      "-manufacturer -factory",
+      "-site:alibaba.com -site:made-in-china.com -site:amazon.com",
+    ].join(" ");
+    const url = new URL(SEARCH_ENGINE_URLS[input.engine]);
+    url.searchParams.set("q", query);
+    return { id: `free-${index + 1}`, label, query, url: url.href };
+  });
+
+  return {
+    engine: input.engine,
+    market,
+    segment: input.segment,
+    productFocus: input.productFocus,
+    queries,
+  };
+}
+
 function isBlockedDomain(domain: string): boolean {
-  return BLOCKED_HOSTS.some((host) => domain === host || domain.endsWith(`.${host}`));
+  return (
+    BLOCKED_HOSTS.some((host) => domain === host || domain.endsWith(`.${host}`)) ||
+    /(^|\.)google\.[a-z.]{2,}$/i.test(domain)
+  );
+}
+
+function manualCompanyName(line: string, matchedUrl: string, domain: string): string {
+  const index = line.indexOf(matchedUrl);
+  if (index <= 0) return domainLabel(domain);
+  const prefix = line
+    .slice(0, index)
+    .replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "")
+    .replace(/[\s|,;:—–-]+$/, "")
+    .trim();
+  if (prefix.length < 2 || prefix.length > 120 || /https?:\/\//i.test(prefix)) {
+    return domainLabel(domain);
+  }
+  return prefix;
+}
+
+export function parseManualDiscoveryCandidates(
+  text: string,
+  market: string,
+): ManualCandidateParseResult {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 100);
+  const byDomain = new Map<string, DiscoveryCandidate>();
+  let rejectedCount = 0;
+  const urlPattern = /https?:\/\/[^\s<>"']+|(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]{0,62})?\.)+[a-z]{2,63}(?:\/[^\s<>"']*)?/i;
+
+  for (const line of lines) {
+    const match = line.match(urlPattern);
+    if (!match) {
+      rejectedCount += 1;
+      continue;
+    }
+    const matchedUrl = match[0].replace(/[)\]},.;:!?，。；、]+$/, "");
+    if (match.index && line[match.index - 1] === "@" && !/^https?:\/\//i.test(matchedUrl)) {
+      rejectedCount += 1;
+      continue;
+    }
+
+    let normalized: { website: string; domain: string };
+    try {
+      normalized = normalizeWebsite(matchedUrl);
+    } catch {
+      rejectedCount += 1;
+      continue;
+    }
+    if (
+      isBlockedDomain(normalized.domain) ||
+      normalized.domain === "feitelifitness.com" ||
+      byDomain.has(normalized.domain)
+    ) {
+      rejectedCount += 1;
+      continue;
+    }
+
+    byDomain.set(normalized.domain, {
+      companyName: manualCompanyName(line, match[0], normalized.domain),
+      website: normalized.website,
+      domain: normalized.domain,
+      country: market.trim(),
+      title: "",
+      snippet: "",
+      sourceUrl: normalized.website,
+    });
+  }
+
+  return { candidates: [...byDomain.values()], rejectedCount };
 }
 
 function stripMarkup(value: string): string {

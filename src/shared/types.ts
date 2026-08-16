@@ -99,6 +99,9 @@ export type DiscoveryProductFocus =
   | "oem-branding"
   | "full-range";
 
+export type DiscoveryMode = "free-browser" | "brave";
+export type FreeSearchEngine = "google" | "bing" | "duckduckgo";
+
 export type DiscoveryRunStatus = "running" | "complete" | "failed";
 
 export interface DiscoveryRun {
@@ -129,6 +132,29 @@ export interface DiscoveryRequest {
   limit?: number;
 }
 
+export interface FreeSearchPlanRequest extends DiscoveryRequest {
+  engine: FreeSearchEngine;
+}
+
+export interface FreeSearchQuery {
+  id: string;
+  label: string;
+  query: string;
+  url: string;
+}
+
+export interface FreeSearchPlan {
+  engine: FreeSearchEngine;
+  market: string;
+  segment: DiscoverySegment;
+  productFocus: DiscoveryProductFocus;
+  queries: FreeSearchQuery[];
+}
+
+export interface ManualDiscoveryRequest extends DiscoveryRequest {
+  websites: string;
+}
+
 export interface DiscoveryRunResult {
   run: DiscoveryRun;
   leads: Lead[];
@@ -137,6 +163,7 @@ export interface DiscoveryRunResult {
 
 export interface DiscoveryConfig {
   configured: boolean;
+  freeModeAvailable: boolean;
   provider: string;
   dailyLimit: number;
   markets: string[];

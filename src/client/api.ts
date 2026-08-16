@@ -46,6 +46,14 @@ export async function restoreDatabase(): Promise<FileActionResult> {
   return window.feiteliDesktop.restoreDatabase();
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!window.feiteliDesktop) {
+    throw new ApiError("请从桌面软件打开搜索页面。", 503, "DESKTOP_BRIDGE_MISSING");
+  }
+  const opened = await window.feiteliDesktop.openExternal(url);
+  if (!opened) throw new ApiError("无法打开该搜索页面。", 400, "INVALID_EXTERNAL_URL");
+}
+
 export function parseCsv(text: string): Record<string, string>[] {
   const rows: string[][] = [];
   let row: string[] = [];
