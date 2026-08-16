@@ -12,18 +12,21 @@ import type {
   AppSettings,
   AppSettingsUpdate,
   DiscoveryConfig,
+  DiscoveryMode,
   DiscoveryProductFocus,
   DiscoveryRun,
   DiscoveryRunResult,
   DiscoverySegment,
   Draft,
   DraftKind,
+  FreeSearchEngine,
+  FreeSearchPlan,
   Lead,
   LeadInput,
   LeadStatus,
   Suppression,
 } from "../shared/types";
-import { api, backupDatabase, downloadExport, getToken, parseCsv, restoreDatabase } from "./api";
+import { api, backupDatabase, downloadExport, getToken, openExternalUrl, parseCsv, restoreDatabase } from "./api";
 
 type View = "dashboard" | "discover" | "leads" | "review" | "import" | "playbook" | "suppressions" | "settings";
 
@@ -409,9 +412,13 @@ function DiscoveryView({
 }) {
   const [config, setConfig] = useState<DiscoveryConfig | null>(null);
   const [runs, setRuns] = useState<DiscoveryRun[]>([]);
+  const [mode, setMode] = useState<DiscoveryMode>("free-browser");
+  const [engine, setEngine] = useState<FreeSearchEngine>("google");
   const [market, setMarket] = useState("United Kingdom");
   const [segment, setSegment] = useState<DiscoverySegment>("importer-distributor");
   const [productFocus, setProductFocus] = useState<DiscoveryProductFocus>("dumbbells-plates");
+  const [freePlan, setFreePlan] = useState<FreeSearchPlan | null>(null);
+  const [websites, setWebsites] = useState("");
   const [result, setResult] = useState<DiscoveryRunResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -435,8 +442,9 @@ function DiscoveryView({
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { setFreePlan(null); }, [engine, market, segment, productFocus]);
 
-  async function runDiscovery() {
+  async function runBraveDiscovery() {
     if (!config?.configured) return;
     setRunning(true);
     setError("");
@@ -455,6 +463,53 @@ function DiscoveryView({
     }
   }
 
+  async function prepareFreeSearch() {
+    setRunning(true);
+    setError("");
+    try {
+      const nextPlan = await api<FreeSearchPlan>("/api/discovery/free-plan", {
+        method: "POST",
+        body: { market, segment, productFocus, engine },
+      });
+      setFreePlan(nextPlan);
+      for (const item of nextPlan.queries) await openExternalUrl(item.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "免费搜索页面没有打开");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function importFreeWebsites() {
+    if (!websites.trim()) {
+      setError("请先从搜索结果中复制企业官网，每行粘贴一个网址。");
+      return;
+    }
+    setRunning(true);
+    setError("");
+    try {
+      const next = await api<DiscoveryRunResult>("/api/discovery/manual-import", {
+        method: "POST",
+        body: { market, segment, productFocus, websites, limit: config?.dailyLimit ?? 8 },
+      });
+      setResult(next);
+      await onCompleted();
+      setRuns(await api<DiscoveryRun[]>("/api/discovery/runs"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "官网导入和联系方式提取没有完成");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function copyQuery(query: string) {
+    try {
+      await navigator.clipboard.writeText(query);
+    } catch {
+      setError("搜索词复制失败，请手动选择文字复制。");
+    }
+  }
+
   const contactLeads = result?.leads.filter(
     (lead) => lead.contactEmail || lead.contactPhone || lead.contactWhatsapp,
   ) ?? [];
@@ -462,33 +517,54 @@ function DiscoveryView({
   return (
     <>
       <header className="page-heading">
-        <div><span className="eyebrow">DAILY BUYER DISCOVERY</span><h1>一键找客户</h1><p>自动发现符合 FEITELI 产品定位的公司官网，只提取公开业务联系方式，您亲自审核和发开发信。</p></div>
-        <div className={`provider-chip ${config?.configured ? "ready" : "pending"}`}><span className="pulse" />{loading ? "正在检查数据源" : config?.configured ? "搜索数据源已连接" : "等待配置搜索密钥"}</div>
+        <div><span className="eyebrow">DAILY BUYER DISCOVERY</span><h1>一键找客户</h1><p>默认使用零费用的浏览器搜索；粘贴企业官网后，软件自动提取公开联系方式、去重并评分。</p></div>
+        <div className="provider-chip ready"><span className="pulse" />{loading ? "正在准备免费模式" : config?.configured ? "免费模式可用 · Brave 已连接" : "免费模式可用 · 不需要密钥"}</div>
       </header>
 
       {error && <div className="form-error discovery-error">{error}</div>}
       <section className="discovery-layout">
         <article className="panel discovery-console">
-          <div className="panel-heading"><div><span className="eyebrow">TODAY'S SEARCH</span><h2>选择今天要找的客户</h2></div><span>每次最多 {config?.dailyLimit ?? 8} 家新公司</span></div>
+          <div className="panel-heading"><div><span className="eyebrow">TODAY'S SEARCH</span><h2>选择今天要找的客户</h2></div><span>每批最多 {config?.dailyLimit ?? 8} 家新公司</span></div>
+          <div className="discovery-mode-switch" role="tablist" aria-label="搜索方式">
+            <button className={mode === "free-browser" ? "active" : ""} onClick={() => setMode("free-browser")} disabled={running}><strong>免费浏览器搜索</strong><small>默认 · 不需要 API</small></button>
+            <button className={mode === "brave" ? "active" : ""} onClick={() => setMode("brave")} disabled={running}><strong>Brave 自动搜索</strong><small>可选 · 使用 API 额度</small></button>
+          </div>
           <div className="discovery-controls">
             <label>目标市场<select value={market} onChange={(event) => setMarket(event.target.value)} disabled={running}>{(config?.markets ?? [market]).map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
             <label>客户类型<select value={segment} onChange={(event) => setSegment(event.target.value as DiscoverySegment)} disabled={running}>{(config?.segments ?? []).map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
             <label>产品方向<select value={productFocus} onChange={(event) => setProductFocus(event.target.value as DiscoveryProductFocus)} disabled={running}>{(config?.productFocuses ?? []).map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
           </div>
-          <button className="button primary discovery-run-button" disabled={running || loading || !config?.configured} onClick={() => void runDiscovery()}><Icon name="search" size={20} />{running ? "正在搜索官网并提取联系方式…" : "开始今天的一键获客"}</button>
-          {!config?.configured && !loading && <div className="setup-callout"><Icon name="shield" /><div><strong>还差一个搜索 API 密钥</strong><p>注册 Brave Search API 后，在“软件设置”中粘贴密钥。Windows 会用系统加密保护，macOS 会用 Keychain 保护。</p></div></div>}
+
+          {mode === "free-browser" ? (
+            <div className="free-search-workflow">
+              <div className="free-search-head"><span>步骤 1</span><div><strong>打开三组精准搜索</strong><p>软件只打开搜索页面，不抓取搜索引擎，也不会产生 API 费用。</p></div></div>
+              <div className="free-engine-row">
+                <label>使用搜索引擎<select value={engine} onChange={(event) => setEngine(event.target.value as FreeSearchEngine)} disabled={running}><option value="google">Google</option><option value="bing">Bing</option><option value="duckduckgo">DuckDuckGo</option></select></label>
+                <button className="button primary" disabled={running || loading} onClick={() => void prepareFreeSearch()}><Icon name="external" size={18} />{running ? "正在打开…" : "生成并打开 3 组搜索"}</button>
+              </div>
+              {freePlan && <div className="free-query-list">{freePlan.queries.map((item) => <div key={item.id}><span><b>{item.label}</b><code title={item.query}>{item.query}</code></span><button title="复制搜索词" onClick={() => void copyQuery(item.query)}><Icon name="copy" size={14} /></button><button title="重新打开搜索" onClick={() => void openExternalUrl(item.url).catch((err) => setError(err instanceof Error ? err.message : "无法打开搜索"))}><Icon name="external" size={14} /></button></div>)}</div>}
+              <div className="free-search-head second"><span>步骤 2</span><div><strong>粘贴确认过的企业官网</strong><p>每行一个网址；也支持“公司名称 | 官网网址”。不要粘贴 Alibaba、LinkedIn 或搜索结果页。</p></div></div>
+              <label className="website-paste">企业官网列表<textarea value={websites} onChange={(event) => setWebsites(event.target.value)} rows={7} spellCheck={false} placeholder={"https://buyer-one.com\nABC Fitness | https://buyer-two.co.uk"} /></label>
+              <div className="website-import-footer"><span>已粘贴 {websites.split(/\r?\n/).filter((line) => line.trim()).length} 行</span><button className="button secondary" disabled={running || loading || !websites.trim()} onClick={() => void importFreeWebsites()}><Icon name="search" size={18} />{running ? "正在访问官网并提取…" : "导入官网并提取联系方式"}</button></div>
+            </div>
+          ) : (
+            <>
+              <button className="button primary discovery-run-button" disabled={running || loading || !config?.configured} onClick={() => void runBraveDiscovery()}><Icon name="search" size={20} />{running ? "正在搜索官网并提取联系方式…" : "使用 Brave 全自动搜索"}</button>
+              {!config?.configured && !loading && <div className="setup-callout"><Icon name="shield" /><div><strong>Brave 是可选自动模式</strong><p>免费浏览器模式无需任何密钥。只有需要全自动搜索时，才到“软件设置”粘贴 Brave Search API 密钥。</p></div></div>}
+            </>
+          )}
           <div className="discovery-policy"><strong>系统边界</strong>{(config?.policy ?? []).map((item) => <p key={item}><Icon name="check" size={13} />{item}</p>)}</div>
         </article>
 
         <aside className="panel discovery-result">
           <div className="panel-heading"><div><span className="eyebrow">LATEST RESULT</span><h2>{result ? `${result.run.contactCount} 家有联系方式` : "等待今天的结果"}</h2></div>{result && <span>{result.reused ? "今日结果已去重复用" : `${result.run.importedCount} 家新公司`}</span>}</div>
-          {!result ? <EmptyState title="点击一次，生成今天的客户清单" text="系统会搜索官网、按域名去重、分析产品匹配，并提取公开邮箱、电话或 WhatsApp。" /> : contactLeads.length ? <div className="contact-result-list">{contactLeads.map((lead) => <button key={lead.id} onClick={() => onSelect(lead.id)}><span className="contact-result-company"><strong>{lead.companyName}</strong><small>{lead.country} · 匹配度 {lead.score}</small></span><span className="contact-result-detail"><b>{lead.contactEmail || lead.contactPhone}</b><small>{lead.contactWhatsapp ? "WhatsApp 可用" : lead.contactPageUrl ? "官网联系页可用" : "公开联系方式"}</small></span><span className="arrow">→</span></button>)}</div> : <EmptyState title="本次没有提取到公开联系方式" text={`已发现 ${result.run.searchedCount} 个搜索结果、导入 ${result.run.importedCount} 家；可换一个市场或产品方向继续测试。`} />}
+          {!result ? <EmptyState title={mode === "free-browser" ? "先打开搜索，再粘贴企业官网" : "点击一次，生成今天的客户清单"} text={mode === "free-browser" ? "选择真正的买家公司官网后，软件会自动去重、调研并提取公开邮箱、电话或 WhatsApp。" : "系统会搜索官网、按域名去重、分析产品匹配，并提取公开邮箱、电话或 WhatsApp。"} /> : contactLeads.length ? <div className="contact-result-list">{contactLeads.map((lead) => <button key={lead.id} onClick={() => onSelect(lead.id)}><span className="contact-result-company"><strong>{lead.companyName}</strong><small>{lead.country} · 匹配度 {lead.score}</small></span><span className="contact-result-detail"><b>{lead.contactEmail || lead.contactPhone}</b><small>{lead.contactWhatsapp ? "WhatsApp 可用" : lead.contactPageUrl ? "官网联系页可用" : "公开联系方式"}</small></span><span className="arrow">→</span></button>)}</div> : <EmptyState title="本次没有提取到公开联系方式" text={`已处理 ${result.run.searchedCount} 个官网、导入 ${result.run.importedCount} 家；可查看客户库中的联系页或换一批官网。`} />}
         </aside>
       </section>
 
       <section className="panel discovery-history">
         <div className="panel-heading"><div><span className="eyebrow">RUN HISTORY</span><h2>最近运行记录</h2></div><button className="text-button" onClick={() => void load()} disabled={loading}><Icon name="refresh" size={14} />刷新</button></div>
-        {runs.length ? <div className="run-history-table"><div className="run-history-head"><span>日期 / 市场</span><span>状态</span><span>新增</span><span>有联系方式</span><span>失败</span></div>{runs.map((run) => <div className="run-history-row" key={run.id}><span><strong>{run.runDate} · {run.market}</strong><small>{config?.segments.find((item) => item.value === run.segment)?.label ?? run.segment}</small></span><span className={`run-status ${run.status}`}>{run.status === "complete" ? "已完成" : run.status === "running" ? "运行中" : "失败"}</span><b>{run.importedCount}</b><b>{run.contactCount}</b><b>{run.failedCount}</b></div>)}</div> : <p className="muted">还没有运行记录。</p>}
+        {runs.length ? <div className="run-history-table"><div className="run-history-head"><span>日期 / 市场</span><span>状态</span><span>新增</span><span>有联系方式</span><span>失败</span></div>{runs.map((run) => <div className="run-history-row" key={run.id}><span><strong>{run.runDate} · {run.market}</strong><small>{config?.segments.find((item) => item.value === run.segment)?.label ?? run.segment} · {run.provider === "free-browser" ? "免费浏览器" : "Brave API"}</small></span><span className={`run-status ${run.status}`}>{run.status === "complete" ? "已完成" : run.status === "running" ? "运行中" : "失败"}</span><b>{run.importedCount}</b><b>{run.contactCount}</b><b>{run.failedCount}</b></div>)}</div> : <p className="muted">还没有运行记录。</p>}
       </section>
     </>
   );
@@ -608,9 +684,9 @@ function SettingsView({ notify, onSaved }: { notify: (message: string) => void; 
       {error && <div className="global-error static">{error}</div>}
       <div className="settings-grid">
         <form className="panel settings-form" onSubmit={save}>
-          <div className="section-title"><div><span className="eyebrow">SEARCH CONNECTION</span><h2>一键找客户</h2></div><span className={`connection-pill ${settings.braveConfigured ? "ready" : "missing"}`}>{settings.braveConfigured ? "已配置" : "待配置"}</span></div>
-          <p className="settings-help">Brave Search API 只用于搜索公开企业官网，与您的网站后台无关。<a href="https://brave.com/search/api/" target="_blank" rel="noreferrer">打开申请页面 <Icon name="external" size={13} /></a></p>
-          <label>Brave Search API 密钥<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} autoComplete="off" placeholder={settings.braveConfigured ? "已安全保存；留空表示不修改" : "粘贴 API 密钥"} /></label>
+          <div className="section-title"><div><span className="eyebrow">OPTIONAL SEARCH API</span><h2>可选全自动搜索</h2></div><span className={`connection-pill ${settings.braveConfigured ? "ready" : "missing"}`}>{settings.braveConfigured ? "Brave 已配置" : "无需配置"}</span></div>
+          <p className="settings-help">默认的免费浏览器搜索不需要密钥。Brave 仅用于可选的全自动模式，与您的网站后台无关。<a href="https://brave.com/search/api/" target="_blank" rel="noreferrer">打开 Brave 页面 <Icon name="external" size={13} /></a></p>
+          <label>Brave Search API 密钥（可留空）<input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} autoComplete="off" placeholder={settings.braveConfigured ? "已安全保存；留空表示不修改" : "免费模式无需填写"} /></label>
           <div className="settings-inline"><label>每天最多新增客户<input type="number" min={1} max={12} value={Number(form.dailyLimit ?? 8)} onChange={(event) => update("dailyLimit", Number(event.target.value))} /></label>{settings.braveConfigured && <button type="button" className="text-danger" disabled={Boolean(busy)} onClick={() => void removeApiKey()}>删除密钥</button>}</div>
 
           <div className="settings-divider" />
@@ -632,7 +708,7 @@ function SettingsView({ notify, onSaved }: { notify: (message: string) => void; 
             <div className="local-data-icon"><Icon name="shield" size={24} /></div>
             <span className="eyebrow">LOCAL DATA</span><h2>数据只在本机</h2>
             <p>客户资料、评分、草稿和跟进记录保存在软件的本地 SQLite 数据库中，不上传到您的网站。</p>
-            <ul><li>Windows 与 Mac 备份文件通用</li><li>备份不包含 API 密钥</li><li>换电脑后恢复备份，再重新输入密钥</li></ul>
+            <ul><li>Windows 与 Mac 备份文件通用</li><li>备份不包含 API 密钥</li><li>换电脑后恢复备份即可使用免费模式</li></ul>
             <div className="backup-actions"><button className="button secondary" disabled={Boolean(busy)} onClick={() => void backup()}><Icon name="download" />{busy === "backup" ? "备份中…" : "备份数据"}</button><button className="button ghost" disabled={Boolean(busy)} onClick={() => void restore()}><Icon name="upload" />{busy === "restore" ? "恢复中…" : "恢复备份"}</button></div>
             {fileMessage && <pre className="file-message">{fileMessage}</pre>}
           </section>

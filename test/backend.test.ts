@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DesktopRouter, type SecretProvider } from "../src/backend/router";
 import { SettingsRepository } from "../src/backend/settings";
 import { SqlDatabase } from "../src/backend/sqlite";
-import type { AppSettings, Lead } from "../src/shared/types";
+import type { AppSettings, DiscoveryConfig, DiscoveryRunResult, Lead } from "../src/shared/types";
 
 class MemorySecrets implements SecretProvider {
   private value = "";
@@ -76,6 +76,41 @@ describe("local desktop backend", () => {
       dataStorage: "local",
     });
     expect(JSON.stringify(updated)).not.toContain("secret-key-never-returned");
+  });
+
+  it("keeps free browser discovery available without an API key", async () => {
+    const response = await router.handle<DiscoveryConfig>({ path: "/api/discovery/config" });
+
+    expect(response.ok && response.data).toMatchObject({
+      configured: false,
+      freeModeAvailable: true,
+    });
+  });
+
+  it("accepts pasted websites in free mode and skips domains already in the local library", async () => {
+    await router.handle<Lead>({
+      path: "/api/leads",
+      method: "POST",
+      body: { companyName: "Existing Buyer", website: "https://existing-buyer-demo.com" },
+    });
+
+    const response = await router.handle<DiscoveryRunResult>({
+      path: "/api/discovery/manual-import",
+      method: "POST",
+      body: {
+        market: "United Kingdom",
+        segment: "importer-distributor",
+        productFocus: "dumbbells-plates",
+        websites: "Existing Buyer | https://existing-buyer-demo.com/contact",
+      },
+    });
+
+    expect(response.ok && response.data.run).toMatchObject({
+      provider: "free-browser",
+      status: "complete",
+      importedCount: 0,
+      skippedCount: 1,
+    });
   });
 
   it("creates a portable backup and restores the earlier customer set", async () => {

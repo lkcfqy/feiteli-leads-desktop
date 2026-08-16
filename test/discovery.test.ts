@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDiscoveryQuery,
+  buildFreeSearchPlan,
+  parseManualDiscoveryCandidates,
   parseDiscoveryCandidatesForTest,
 } from "../src/backend/discovery";
 import { extractPublicContactsFromHtml } from "../src/backend/research";
@@ -51,6 +53,40 @@ describe("daily buyer discovery", () => {
       domain: "atlasfitness.co.uk",
       country: "United Kingdom",
     });
+  });
+
+  it("builds three zero-cost browser searches for the selected market", () => {
+    const plan = buildFreeSearchPlan({
+      market: "United Kingdom",
+      segment: "importer-distributor",
+      productFocus: "dumbbells-plates",
+      engine: "google",
+    });
+
+    expect(plan.queries).toHaveLength(3);
+    expect(plan.queries.every((item) => item.url.startsWith("https://www.google.com/search?"))).toBe(true);
+    expect(new URL(plan.queries[0].url).searchParams.get("q")).toContain("fitness equipment distributor");
+    expect(new URL(plan.queries[0].url).searchParams.get("q")).toContain("United Kingdom");
+  });
+
+  it("parses pasted company websites, keeps names, and removes unsafe search pages", () => {
+    const parsed = parseManualDiscoveryCandidates(
+      [
+        "Atlas Fitness | https://www.atlasfitness.co.uk/products",
+        "https://atlasfitness.co.uk/contact",
+        "https://www.linkedin.com/company/atlas-fitness",
+        "not a website",
+      ].join("\n"),
+      "United Kingdom",
+    );
+
+    expect(parsed.candidates).toHaveLength(1);
+    expect(parsed.candidates[0]).toMatchObject({
+      companyName: "Atlas Fitness",
+      domain: "atlasfitness.co.uk",
+      country: "United Kingdom",
+    });
+    expect(parsed.rejectedCount).toBe(3);
   });
 });
 
